@@ -11,9 +11,12 @@ use crate::works::{Col, Works};
 
 /// Half the distance between the two line tracks.
 const HALF: f64 = TRACK_SPACING / 2.0;
-/// The outer platform tracks: a platform five blocks wide lies between them and the inner ones,
+/// The outer platform tracks: a platform nine blocks wide lies between them and the inner ones,
 /// `GAP` clear of both.
-const OUTER: f64 = HALF + 6.0 + 2.0 * GAP;
+const OUTER: f64 = HALF + ISLAND + 2.0 * GAP;
+/// Room for a platform between two tracks, `GAP` clear of both; the platform is 1.2 blocks narrower, nine blocks, so
+/// that stairs three wide fit down its middle with a railing, a block to walk past and the edge on either side.
+const ISLAND: f64 = 10.0;
 /// Free blocks between a track's own block and a platform: one for the half of the track and
 /// of a train that reach past the track's block, one so that trains pass clear of the edge.
 const GAP: f64 = 2.0;
@@ -425,7 +428,7 @@ fn passing(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, layo
 pub const BAY_PORT_SIDE: f64 = 64.0;
 /// Where the bay track lies beside the station: a platform's width and its clearances beyond the
 /// outer track.
-const BAY: f64 = OUTER + 5.0 + 2.0 * GAP + 1.0;
+const BAY: f64 = OUTER + ISLAND + 2.0 * GAP;
 
 /// A bay platform at the through station `at` along `a` (the one `through` built), for a branch
 /// line leaving at its front (`end` +1) or back (-1) end: a track from a buffer in the station's
@@ -471,7 +474,7 @@ pub fn end_port() -> f64 {
     208.0 + longer(platform() - 96.0)
 }
 /// The two platform tracks of a branch terminus, either side of its platform.
-const END_TRACK: f64 = 5.0;
+const END_TRACK: f64 = (ISLAND + 2.0 * GAP) / 2.0;
 
 /// The terminus of a single-track branch line, its buffers at lattice point `at` and the line
 /// leaving toward `a`: two platform tracks, numbered from `first_ref`, with a platform between, joining into the one track
