@@ -14,6 +14,12 @@ Gleise und Weichen, Signale und Oberleitung. Heraus kommt eine fertige Welt zum 
 
 <img src="assets/railworld/app.png" width="100%" alt="Railworld Studio: ein Netzplan wartet auf Freigabe">
 
+## 💜 Sponsors
+
+These two projects support the development of Minecore:
+
+<p align="center"><a href="https://hypeserv.com/?utm_source=modrinth&utm_medium=referral&utm_campaign=minecore"><img src="https://minecore.coreworks.digital/wiki/images/en/sponsors/sponsor-hypeserv.png" alt="HypeServ: game servers on their own hardware in Frankfurt" width="49%"></a> <a href="https://galaxybot.app/?utm_source=modrinth&utm_medium=referral&utm_campaign=minecore"><img src="https://minecore.coreworks.digital/wiki/images/en/sponsors/sponsor-galaxybot.png" alt="GalaxyBot: the Discord bot for tickets, voice support and team management" width="49%"></a></p>
+
 ## So sieht es aus
 
 Aus der Welt „Ranzberg“ (32,8 × 32,8 km, 48 Bahnhöfe), so wie Railworld sie gebaut hat, mit dem Shader BSL.
