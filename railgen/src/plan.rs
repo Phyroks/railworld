@@ -52,6 +52,64 @@ pub struct Options {
 /// Names of the high-speed line's own stations, which stand away from the towns of the other lines.
 const FAST_NAMES: [&str; 8] = ["Hohenau Süd", "Kammerforst", "Rabenhain", "Sonnenfeld", "Weidenthal", "Fichtenberg", "Auental", "Steinfurt"];
 
+/// What further place names are put together from, once the lists above are used up: a first part and an ending.
+const FIRST_PARTS: [&str; 48] = [
+    "Wald", "Stein", "Linden", "Eichen", "Birken", "Kirch", "Mühl", "Hohen", "Alten", "Neuen", "Ober", "Unter", "Groß",
+    "Klein", "Schön", "Weißen", "Schwarzen", "Roten", "Grün", "Falken", "Raben", "Adlers", "Hirsch", "Wolfs", "Bären",
+    "Fuchs", "Buchen", "Tannen", "Erlen", "Weiden", "Ulmen", "Königs", "Herzogs", "Grafen", "Bischofs", "Kloster",
+    "Markt", "Sonnen", "Winter", "Sommer", "Lauter", "Kalten", "Silber", "Gold", "Eisen", "Kupfer", "Wiesen", "Rosen",
+];
+const ENDINGS: [&str; 25] = [
+    "berg", "bach", "feld", "heim", "hausen", "dorf", "stedt", "rode", "au", "tal", "burg", "brunn", "furt", "hain",
+    "walde", "see", "stein", "kirchen", "hofen", "ried", "brück", "leben", "born", "eck", "hagen",
+];
+
+/// Every place name the planner has, each once: the fixed list first, as networks planned before were named, then
+/// each first part with each ending, in an order that changes both from one name to the next. Names of the
+/// high-speed line's stations are left out, with or without their "Süd".
+fn place_names() -> &'static [&'static str] {
+    static ALL: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut all: Vec<&'static str> = NAMES.to_vec();
+        let mut taken: std::collections::HashSet<String> = NAMES.iter().map(|n| n.to_string()).collect();
+        taken.extend(FAST_NAMES.iter().map(|n| n.trim_end_matches(" Süd").to_string()));
+        let (parts, endings) = (FIRST_PARTS.len(), ENDINGS.len());
+        for k in 0..parts * endings {
+            let (first, ending) = (FIRST_PARTS[k % parts], ENDINGS[(k / parts + k % parts) % endings]);
+            // No "Steinstein" or "Kirchkirchen".
+            if first.to_lowercase().starts_with(&ending[..ending.len().min(4)]) {
+                continue;
+            }
+            let name = format!("{first}{ending}");
+            if taken.insert(name.clone()) {
+                all.push(name.leak());
+            }
+        }
+        all
+    })
+}
+
+/// The `i`th station's name. No two differ only in their number: past the last name the planner has, which takes
+/// over a thousand stations, a name comes again with a number that no earlier one bears.
+fn place_name(i: usize) -> &'static str {
+    let all = place_names();
+    match i / all.len() {
+        0 => all[i],
+        round => format!("{} {}", all[i % all.len()], round + 1).leak(),
+    }
+}
+
+/// The name of the high-speed line's `i`th own station. Past the fixed list they are place names from the far end
+/// of the planner's, with "Süd", which no other station's name ends in.
+fn fast_name(i: usize) -> String {
+    let all = place_names();
+    match i.checked_sub(FAST_NAMES.len()) {
+        None => FAST_NAMES[i].to_string(),
+        Some(j) if j < all.len() - NAMES.len() => format!("{} Süd", all[all.len() - 1 - j]),
+        Some(j) => format!("{} Süd {}", all[all.len() - 1 - j % all.len()], j / all.len() + 2),
+    }
+}
+
 pub struct Summary {
     pub stations: Vec<(String, i32, i32, i32)>,
     /// Per line: what it joins, length, bridges as (blocks, count), tunnels as (blocks, count).
@@ -799,7 +857,7 @@ pub fn plan(s: &Survey, o: &Options) -> Result<(Net, Works, Summary), String> {
     // The termini are the two stations farthest apart; the others lie between or beyond.
     let mut found = across(found);
     for (i, site) in found.iter_mut().enumerate() {
-        site.name = NAMES[i % NAMES.len()];
+        site.name = place_name(i);
     }
     let last = found.len() - 1;
     let mut net = Net::default();
@@ -883,7 +941,7 @@ pub fn plan(s: &Survey, o: &Options) -> Result<(Net, Works, Summary), String> {
     let mut spare: Vec<Site> = extra
         .into_iter()
         .enumerate()
-        .map(|(j, site)| Site { name: NAMES[(last + 1 + j) % NAMES.len()], ..site })
+        .map(|(j, site)| Site { name: place_name(last + 1 + j), ..site })
         .collect();
     for site in middle {
         let t = site.at.sub(termini[0].0).dot(chord) / chord.dot(chord);
@@ -1133,6 +1191,7 @@ pub fn plan(s: &Survey, o: &Options) -> Result<(Net, Works, Summary), String> {
     }
     let fast_from = net.tracks.len();
     let mut fast_named = 0;
+    let mut fast_used: Vec<String> = Vec::new();
     let fast_stops: Vec<(Port, Port, String)> = match &fast {
         Ok((_, stops)) => stops
             .iter()
@@ -1144,7 +1203,8 @@ pub fn plan(s: &Survey, o: &Options) -> Result<(Net, Works, Summary), String> {
                     StopKind::Overtaking => station::overtaking(&mut net, &mut w, o.at, o.dir, o.h, o.port),
                     StopKind::Crossover => station::crossover(&mut net, &mut w, o.at, o.dir, o.h, o.port),
                     StopKind::Station => {
-                        name = FAST_NAMES[fast_named % FAST_NAMES.len()].to_string();
+                        name = fast_name(fast_named);
+                        fast_used.push(name.clone());
                         fast_named += 1;
                         summary.stations.push((name.clone(), o.at.x as i32, o.h, o.at.z as i32));
                         station::fast_station(&mut net, &mut w, o.at, o.dir, o.h, &name, o.port)
@@ -1287,7 +1347,7 @@ pub fn plan(s: &Survey, o: &Options) -> Result<(Net, Works, Summary), String> {
         (outward, back)
     };
     if fast.is_ok() {
-        let stations = fast_stops.iter().map(|s| s.2.clone()).filter(|n| FAST_NAMES.contains(&n.as_str())).collect();
+        let stations = fast_stops.iter().map(|s| s.2.clone()).filter(|n| fast_used.contains(n)).collect();
         let (outward, back) = between(stations, "1", "4");
         net.services.push(crate::net::Service { name: "ICE 1".into(), ends: [(hbf(0), 5), (hbf(1), 5)], outward, back });
     }
@@ -1505,6 +1565,19 @@ fn single_track(net: &mut Net, pts: &[V2], prof: &Profile, start: u64, end: u64,
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn no_two_stations_share_a_name() {
+        assert!(place_names().len() > 1000, "only {} place names", place_names().len());
+        assert_eq!(&place_names()[..NAMES.len()], &NAMES[..], "networks planned before keep their names");
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..3000 {
+            assert!(seen.insert(place_name(i).to_string()), "station {i} is a second {}", place_name(i));
+        }
+        for i in 0..3000 {
+            assert!(seen.insert(fast_name(i)), "high-speed station {i} is a second {}", fast_name(i));
+        }
+    }
 
     fn demo() -> (Net, Works, Summary) {
         plan(&Survey::synthetic(4096, 8), &Options { stations: 3, spacing: 900.0, branches: 0, fast_stations: 0 }).expect("a network")
