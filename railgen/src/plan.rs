@@ -1279,6 +1279,29 @@ pub fn plan(s: &Survey, o: &Options) -> Result<(Net, Works, Summary), String> {
             }
         }
     }
+    // The trains between termini, for the timetables laid out at them. A station's axis faces toward hbf(1): going out
+    // trains stop at track 2 of a through station and 1 of a high-speed one, coming back at 3 and 4.
+    let between = |names: Vec<String>, out: &str, back: &str| {
+        let outward: Vec<(String, String)> = names.iter().map(|n| (n.clone(), out.to_string())).collect();
+        let back: Vec<(String, String)> = names.iter().rev().map(|n| (n.clone(), back.to_string())).collect();
+        (outward, back)
+    };
+    if fast.is_ok() {
+        let stations = fast_stops.iter().map(|s| s.2.clone()).filter(|n| FAST_NAMES.contains(&n.as_str())).collect();
+        let (outward, back) = between(stations, "1", "4");
+        net.services.push(crate::net::Service { name: "ICE 1".into(), ends: [(hbf(0), 5), (hbf(1), 5)], outward, back });
+    }
+    for (n, stations, _) in &lines {
+        let (outward, back) = between(stations.iter().map(|s| s.name.to_string()).collect(), "2", "3");
+        let first = if *n == 0 { 1 } else { 9 };
+        net.services.push(crate::net::Service { name: format!("RE {}", n + 1), ends: [(hbf(0), first), (hbf(1), first)], outward, back });
+    }
+    for (k, b) in branches.iter().enumerate() {
+        if let Junction::Terminus(end, n) = b.junction {
+            let ends = [(hbf(end), 13 + 4 * n as u32), (format!("{} Hbf", b.site.name), 1)];
+            net.services.push(crate::net::Service { name: format!("RB {}", 10 + k), ends, outward: Vec::new(), back: Vec::new() });
+        }
+    }
     buffers(&mut net);
     // GSM-R masts along all lines, for the trains' radio.
     net.radio_masts();

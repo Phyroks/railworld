@@ -620,6 +620,11 @@ pub fn terminus(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str,
     // over the rails.
     let head = f.at(-4.0, 0.0);
     net.spawns.push(([block(head[0]), h + 2, block(head[2])], name.to_string()));
+    // A chest of timetables before each track's buffers, on the head platform, clear of its lamps down the middle.
+    for (k, v) in [OUTER, HALF, -HALF, -OUTER].into_iter().enumerate() {
+        let desk = f.at(-6.0, v);
+        net.desks.push(([block(desk[0]), h + 2, block(desk[2])], name.to_string(), first_ref + k as u32));
+    }
     let wide = (-OUTER - APRON, TERMINUS_WIDTH - OUTER - APRON);
     let level = (wide.0 + beside.min(0.0), wide.1 + beside.max(0.0));
 

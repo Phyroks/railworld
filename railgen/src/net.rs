@@ -99,6 +99,58 @@ pub struct Net {
     pub once: std::collections::HashSet<&'static str>,
     /// Where players could first come into the world: the head platform of each Hbf, with its name.
     pub spawns: Vec<([i32; 3], String)>,
+    /// A chest for timetables on a terminus' head platform before each platform track: where, the station, the track.
+    pub desks: Vec<([i32; 3], String, u32)>,
+    /// The trains that run between two termini, each a timetable from every platform track of either end.
+    pub services: Vec<Service>,
+}
+
+/// Trains of one line between two termini, `ends[0]` and `ends[1]`: each end's name and the first of its four
+/// platform tracks; the stations between with the track a train stops at going out (toward `ends[1]`) and back.
+pub struct Service {
+    pub name: String,
+    pub ends: [(String, u32); 2],
+    pub outward: Vec<(String, String)>,
+    pub back: Vec<(String, String)>,
+}
+
+/// How long trains wait at a terminus and at a station between, in seconds.
+const WAIT_END: u32 = 30;
+const WAIT_STOP: u32 = 10;
+
+impl Net {
+    /// The timetables for the chests on the termini's head platforms: in each, one for every line leaving from that
+    /// track, a round trip from it to the far end, onto the track there of the same place among four, and back.
+    fn timetables(&self) -> Vec<serde_json::Value> {
+        let go = |station: &str, track: &str, wait: u32| json!({"go": format!("{station} Gleis {track}"), "wait": wait});
+        let title = |s: &Service, to: &str| json!({"title": format!("{} → {to}", s.name)});
+        self.desks
+            .iter()
+            .map(|(pos, station, track)| {
+                let mut schedules = Vec::new();
+                for s in &self.services {
+                    for e in 0..2 {
+                        let (home, first) = &s.ends[e];
+                        if home != station || !(*first..*first + 4).contains(track) {
+                            continue;
+                        }
+                        let (far, far_first) = &s.ends[1 - e];
+                        let far_track = far_first + (track - first);
+                        // Out from here, then back: the stations between in the order this end's trains meet them.
+                        let (there, home_again) = if e == 0 { (&s.outward, &s.back) } else { (&s.back, &s.outward) };
+                        let mut steps = vec![go(home, &track.to_string(), WAIT_END), title(s, far)];
+                        steps.extend(there.iter().map(|(name, t)| go(name, t, WAIT_STOP)));
+                        steps.push(go(far, &far_track.to_string(), WAIT_END));
+                        steps.push(title(s, home));
+                        steps.extend(home_again.iter().map(|(name, t)| go(name, t, WAIT_STOP)));
+                        schedules.push(json!({"name": format!("{} {home} – {far}", s.name), "steps": steps}));
+                    }
+                }
+                json!({"x": pos[0], "y": pos[1], "z": pos[2], "name": format!("Fahrpläne {station} Gleis {track}"), "schedules": schedules})
+            })
+            .filter(|t| t["schedules"].as_array().is_some_and(|s| !s.is_empty()))
+            .collect()
+    }
 }
 
 impl Net {
@@ -400,6 +452,7 @@ impl Net {
             "stations": stations,
         });
         let mut root = root;
+        root["timetables"] = json!(self.timetables());
         // The world's spawn: the Hbf nearest the middle of the network.
         let middle = [(lo[0] + hi[0]) as f64 / 2.0, (lo[1] + hi[1]) as f64 / 2.0];
         let off = |p: &[i32; 3]| (p[0] as f64 - middle[0]).hypot(p[2] as f64 - middle[1]);
