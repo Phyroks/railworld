@@ -16,9 +16,9 @@ Gleise und Weichen, Signale und Oberleitung. Heraus kommt eine fertige Welt zum 
 
 ## 💜 Sponsors
 
-These two projects support the development of Minecore:
+These two projects support the development of Railworld:
 
-<p align="center"><a href="https://hypeserv.com/?utm_source=modrinth&utm_medium=referral&utm_campaign=minecore"><img src="https://minecore.coreworks.digital/wiki/images/en/sponsors/sponsor-hypeserv.png" alt="HypeServ: game servers on their own hardware in Frankfurt" width="49%"></a> <a href="https://galaxybot.app/?utm_source=modrinth&utm_medium=referral&utm_campaign=minecore"><img src="https://minecore.coreworks.digital/wiki/images/en/sponsors/sponsor-galaxybot.png" alt="GalaxyBot: the Discord bot for tickets, voice support and team management" width="49%"></a></p>
+<p align="center"><a href="https://hypeserv.com/?utm_source=modrinth&utm_medium=referral&utm_campaign=railworld"><img src="https://minecore.coreworks.digital/wiki/images/en/sponsors/sponsor-hypeserv.png" alt="HypeServ: game servers on their own hardware in Frankfurt" width="49%"></a> <a href="https://galaxybot.app/?utm_source=modrinth&utm_medium=referral&utm_campaign=railworld"><img src="https://minecore.coreworks.digital/wiki/images/en/sponsors/sponsor-galaxybot.png" alt="GalaxyBot: the Discord bot for tickets, voice support and team management" width="49%"></a></p>
 
 ## So sieht es aus
 
