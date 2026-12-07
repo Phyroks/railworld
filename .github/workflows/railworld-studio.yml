@@ -57,14 +57,30 @@ jobs:
         working-directory: railworld-studio
         run: node -e "const f='tauri.conf.json',c=JSON.parse(require('fs').readFileSync(f));c.version='0.1.${{ github.run_number }}';require('fs').writeFileSync(f,JSON.stringify(c,null,2))"
 
-      # Signed with the updater's key: the app installs only updates signed with it.
+      # Signed with the updater's key: the app installs only updates signed with it. On macOS also signed with a
+      # Developer ID and notarized by Apple, once its secrets are set; without them the app is built unsigned.
       - name: Installers
         shell: bash
         working-directory: railworld-studio
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: cargo tauri build --target ${{ matrix.target }}
+          MAC_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          MAC_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          MAC_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          MAC_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ "${{ runner.os }}" = macOS ] && [ -n "$MAC_CERTIFICATE" ]; then
+            # Tauri imports the certificate into a keychain of its own and signs the app and its sidecars with it.
+            export APPLE_CERTIFICATE="$MAC_CERTIFICATE" APPLE_CERTIFICATE_PASSWORD="$MAC_CERTIFICATE_PASSWORD"
+            if [ -n "$MAC_API_KEY" ]; then
+              # Notarized with an App Store Connect API key, so macOS opens the app without asking.
+              printf '%s' "$MAC_API_KEY" > "$RUNNER_TEMP/AuthKey_$MAC_API_KEY_ID.p8"
+              export APPLE_API_KEY="$MAC_API_KEY_ID" APPLE_API_ISSUER="$MAC_API_ISSUER" APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey_$MAC_API_KEY_ID.p8"
+            fi
+          fi
+          cargo tauri build --target ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v7
         with:

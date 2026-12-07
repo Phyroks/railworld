@@ -375,11 +375,13 @@ async fn probe(url: String, token: String) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
-/// The app's own build: its commit, when the railworld it brings last changed (a server's older is outdated), and
-/// when the app as a whole last changed (to compare with the newest release).
+/// The app's own build: its version (as the updater counts them), its commit, when the railworld it brings last
+/// changed (a server's older is outdated), and when the app as a whole last changed (to compare with the newest
+/// release).
 #[tauri::command]
-fn about() -> Value {
+fn about(handle: tauri::AppHandle) -> Value {
     serde_json::json!({
+        "version": handle.package_info().version.to_string(),
         "commit": env!("RAILWORLD_COMMIT"),
         "service_built": env!("RAILWORLD_BUILT").parse::<u64>().unwrap_or(0),
         "studio_built": env!("STUDIO_BUILT").parse::<u64>().unwrap_or(0),
@@ -409,9 +411,12 @@ async fn update_check(handle: tauri::AppHandle) -> Result<Option<String>, String
 }
 
 /// Loads the newest release from GitHub, checks its signature, installs it over this app and starts it again. The
-/// service on this machine ends first: a job it runs is cancelled and can be ordered again.
+/// service on this machine ends first: a job it runs is cancelled and can be ordered again. Tells the window how far
+/// it is with `update-progress` events: `{"phase": "download", "done": bytes, "total": bytes or null}`, then
+/// `{"phase": "install"}`.
 #[tauri::command]
 async fn update_install(handle: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
     use tauri_plugin_updater::UpdaterExt;
     let update = handle
         .updater()
@@ -420,7 +425,19 @@ async fn update_install(handle: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
         .ok_or("Auf GitHub liegt keine neuere Version für dieses System.")?;
-    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| format!("Download: {e}"))?;
+    let mut done: u64 = 0;
+    let progress = handle.clone();
+    let bytes = update
+        .download(
+            move |chunk, total| {
+                done += chunk as u64;
+                let _ = progress.emit("update-progress", serde_json::json!({"phase": "download", "done": done, "total": total}));
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("Download: {e}"))?;
+    let _ = handle.emit("update-progress", serde_json::json!({"phase": "install"}));
     if let Some(child) = handle.state::<App>().local.lock().unwrap().take() {
         stop(child);
     }

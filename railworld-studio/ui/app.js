@@ -783,6 +783,7 @@ function openSettings() {
   }
   $("#remotes").replaceChildren(...config.remotes.map(remoteRow));
   $("#settings-error").hidden = true;
+  renderUpdateState();
   $("#settings").showModal();
 }
 
@@ -909,6 +910,13 @@ function confirmUnreachable() {
 let about = null;
 let appNotice = null;
 let serverNotice = null;
+/**
+ * How far an update is: null, or {phase: "download", done, total} while it loads, {phase: "install"} while it is put
+ * in place. Kept here, not on the button: the notices are drawn anew with every look at the server.
+ */
+let updating = null;
+/** Whether a search for a new version runs, started by hand. */
+let searching = false;
 
 function dateOf(seconds) {
   return seconds ? new Date(seconds * 1000).toLocaleDateString("de-DE") : "unbekannt";
@@ -934,11 +942,14 @@ function checkServerVersion(health) {
       };
     }
   } else if (built > about.service_built + 60 && target !== "local") {
+    // The app's own update, once found, is offered in its notice; until then a search can be started from here.
     serverNotice = {
       title: `„${target}“ ist neuer als diese App`,
-      text: "Aufträge laufen trotzdem; für neue Einstellungen die App aktualisieren.",
+      text: appNotice?.update
+        ? "Aufträge laufen trotzdem; für neue Einstellungen die App aktualisieren (oben)."
+        : `Aufträge laufen trotzdem; für neue Einstellungen die App aktualisieren.${lastSearch ? ` ${lastSearch}` : ""}`,
       commands: [],
-      button: appNotice?.button,
+      button: appNotice?.update ? null : { label: "Nach Update suchen", run: () => searchUpdate() },
     };
   } else {
     serverNotice = null;
@@ -946,7 +957,11 @@ function checkServerVersion(health) {
   renderNotices();
 }
 
-/** Asks GitHub for the newest release of the app; a newer one gets a notice with its download. */
+/**
+ * Asks GitHub for the newest release of the app; a newer one gets a notice with its download.
+ *
+ * @returns whether there is a newer version
+ */
 async function checkAppVersion() {
   // A signed update for this system: installed from within the app.
   const version = await invoke("update_check").catch(() => null);
@@ -955,13 +970,14 @@ async function checkAppVersion() {
       title: `Railworld Studio ${version} ist da`,
       text: "Die App lädt die neue Version von GitHub, installiert sie und startet neu. Aufträge auf Servern laufen weiter; ein Auftrag auf diesem Rechner wird abgebrochen.",
       commands: [],
+      update: true,
       button: { label: "Aktualisieren", run: installUpdate },
     };
     renderNotices();
-    return;
+    return true;
   }
   const release = await invoke("latest_release").catch(() => null);
-  if (!release || !about) return;
+  if (!release || !about) return false;
   const released = Math.floor(new Date(release.date).getTime() / 1000);
   if (released > about.studio_built + 60 && !release.commit.startsWith(about.commit)) {
     appNotice = {
@@ -971,20 +987,73 @@ async function checkAppVersion() {
       button: { label: "Herunterladen", url: release.url },
     };
     renderNotices();
+    return true;
   }
+  return false;
 }
 
-async function installUpdate(button) {
-  button.disabled = true;
-  button.textContent = "Wird geladen …";
+/**
+ * Looks for a new version now, started by hand (from the settings or the notice that a server is newer). Says so if
+ * there is none: right after a server was updated, the app's own build may still be running on GitHub.
+ */
+async function searchUpdate() {
+  if (searching || updating) return;
+  searching = true;
+  renderUpdateState();
+  const found = await checkAppVersion().catch(() => false);
+  searching = false;
+  if (!found) {
+    lastSearch = `Keine neuere Version gefunden (gesucht ${new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}). Nach einem Update des Servers wird die App auf GitHub noch ein paar Minuten gebaut.`;
+  } else {
+    lastSearch = "Eine neuere Version ist da: siehe Hinweis im Hauptfenster.";
+    if (serverNotice && appNotice?.update) {
+      serverNotice.button = null;
+      serverNotice.text = "Aufträge laufen trotzdem; für neue Einstellungen die App aktualisieren (oben).";
+    }
+  }
+  if (serverNotice && !appNotice?.update && !found) {
+    serverNotice.text = `Aufträge laufen trotzdem; für neue Einstellungen die App aktualisieren. ${lastSearch}`;
+  }
+  renderUpdateState();
+}
+
+/** What the last search by hand found; shown in the settings. */
+let lastSearch = "";
+
+async function installUpdate() {
+  if (updating) return;
+  updating = { phase: "download", done: 0, total: null };
+  renderUpdateState();
   try {
     await invoke("update_install");
   } catch (e) {
-    button.disabled = false;
-    button.textContent = "Aktualisieren";
+    updating = null;
     appNotice.text = `Das Update ging nicht: ${e}`;
-    renderNotices();
+    renderUpdateState();
   }
+}
+
+/** The label of a notice's button while a search or an update runs; its own label otherwise. */
+function buttonLabel(button) {
+  if (button.run === installUpdate && updating) {
+    if (updating.phase === "install") return "Wird installiert …";
+    if (updating.total) return `Wird geladen … ${Math.floor((100 * updating.done) / updating.total)} %`;
+    return `Wird geladen … ${(updating.done / 1e6).toFixed(0)} MB`;
+  }
+  if (button.run === installUpdate || !searching || !button.run) return button.label;
+  return "Suche …";
+}
+
+/** Draws the notices and the update part of the settings anew. */
+function renderUpdateState() {
+  renderNotices();
+  const status = $("#update-status");
+  if (!status) return;
+  const button = $("#search-update");
+  button.disabled = searching || !!updating;
+  button.textContent = searching ? "Suche …" : "Nach Updates suchen";
+  status.textContent = updating ? "Das Update wird installiert; die App startet danach neu." : lastSearch;
+  $("#app-version").textContent = about ? `Version ${about.version}, Stand ${dateOf(about.studio_built)}` : "";
 }
 
 function renderNotices() {
@@ -1000,7 +1069,8 @@ function renderNotices() {
     if (n.button) {
       const b = document.createElement("button");
       b.className = "ok";
-      b.textContent = n.button.label;
+      b.textContent = buttonLabel(n.button);
+      b.disabled = !!(n.button.run && (updating || searching));
       b.addEventListener("click", () => (n.button.run ? n.button.run(b) : invoke("open_url", { url: n.button.url })));
       head.append(b);
     }
@@ -1033,6 +1103,11 @@ function renderNotices() {
 async function init() {
   config = await invoke("config_get");
   about = await invoke("about").catch(() => null);
+  // The update's progress, while it loads and is put in place.
+  window.__TAURI__.event.listen("update-progress", (event) => {
+    updating = event.payload;
+    renderUpdateState();
+  });
   checkAppVersion();
   // An app left open for days learns of new versions too.
   setInterval(checkAppVersion, 6 * 3600 * 1000);
@@ -1047,6 +1122,7 @@ async function init() {
   });
   $("#local-start").addEventListener("click", startLocal);
   $("#open-settings").addEventListener("click", openSettings);
+  $("#search-update").addEventListener("click", searchUpdate);
   $("#save-settings").addEventListener("click", saveSettings);
   $("#add-remote").addEventListener("click", openAddServer);
   $("#add-server-form [name=token]").addEventListener("input", fillCommands);
