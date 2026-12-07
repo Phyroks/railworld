@@ -130,5 +130,5 @@ jobs:
           gh release delete railworld-studio-latest --cleanup-tag --yes || true
           gh release create railworld-studio-latest --prerelease --target "$GITHUB_SHA" \
             --title "Railworld Studio (latest)" \
-            --notes "Railworld Studio built from $GITHUB_SHA: .dmg for macOS (Apple silicon), .msi or .exe for Windows, .deb or .AppImage for Linux. Unsigned: macOS asks once to open it (right click > Open), Windows SmartScreen likewise (More info > Run anyway). Mods for Minecraft 1.21.1 NeoForge are set in the app's settings." \
+            --notes "Railworld Studio built from $GITHUB_SHA: .dmg for macOS (Apple silicon), .msi or .exe for Windows, .deb or .AppImage for Linux. The macOS app is signed and notarized; Windows is unsigned, SmartScreen asks once (More info > Run anyway). Mods for Minecraft 1.21.1 NeoForge are set in the app's settings." \
             upload/*
