@@ -61,12 +61,19 @@ const HEAD_CLEAR: f64 = 6.0;
 const SWITCH: f64 = 48.0;
 /// Length of a crossover between the two line tracks.
 const CROSSOVER: f64 = 36.0;
-/// Length of a crossover between the tracks of the high-speed line: a radius of about 420 blocks, as a crossover of
-/// 1:12 switches (EW 60-500), which trains in life take at 80 km/h. Longer ones, of 1:18.5 at 100 km/h, left two in
-/// three crossover stations without a straight long enough.
+/// Length of a crossover between the tracks of the high-speed line: a radius of about 420 blocks, near a crossover
+/// of 1:12 switches (EW 60-500), taken at 50 to 60 km/h. Longer ones, of 1:18.5 at 100 km/h, left two in three
+/// crossover stations without a straight long enough.
 const LINE_CROSSOVER: f64 = 100.0;
-/// What a train may run over a crossover of [`LINE_CROSSOVER`], in km/h.
-const CROSSOVER_SPEED: u32 = 80;
+
+/// What a train may run over a track moving `offset` sideways over `length` in two arcs (as [`Frame::sway`]), in
+/// km/h for a Zs 3: the arcs' radius taken at the 0.65 m/s² a passenger may feel sideways without cant, as switches
+/// in life, rounded down to tens; never below 20.
+fn sway_speed(length: f64, offset: f64) -> u32 {
+    let radius = (length * length + offset * offset) / (4.0 * offset);
+    let kmh = (0.65 * radius).sqrt() * 3.6;
+    ((kmh / 10.0).floor() as u32 * 10).clamp(20, 90)
+}
 /// How far beside its outermost track a station's ground is level.
 const APRON: f64 = 5.0;
 /// How far around a station its ground is sloped to meet the terrain.
@@ -308,7 +315,7 @@ pub fn crossover(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, port: f64)
     // Their routes may lead onto the other track: Zs 6, and a Zs 3 lit only for that route, at the speed of the crossover.
     let entry = |name| Signal {
         wrong_road: true,
-        speed: Some(CROSSOVER_SPEED),
+        speed: Some(sway_speed(LINE_CROSSOVER, TRACK_SPACING)),
         diverging: true,
         ..Signal::new(System::Ks, Role::Combined("entry"), name)
     };
@@ -389,7 +396,13 @@ fn passing(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, layo
 
         // Signals are named as on German plans: A and F the entry signals, N and P the exit signals by track.
         let (entry, exit) = if side > 0.0 { ("A", "N") } else { ("F", "P") };
-        net.signal(main, f.at(u(-port + ENTRY_INSIDE), side * HALF), false, Signal::new(system, main_role("entry"), entry));
+        // A Zs 3 lit only for the route into the side track, at the speed of its switch.
+        let entry_signal = Signal {
+            speed: Some(sway_speed(SWITCH, outer - HALF)),
+            diverging: true,
+            ..Signal::new(system, main_role("entry"), entry)
+        };
+        net.signal(main, f.at(u(-port + ENTRY_INSIDE), side * HALF), false, entry_signal);
         let (main_exit, siding_exit) = (format!("{exit}{}", refs[0]), format!("{exit}{}", refs[1]));
         net.signal(main, f.at(u(half + 2.0), side * HALF), false, Signal::new(system, main_role("exit"), &main_exit));
         net.signal(siding, f.at(u(half + 2.0), side * outer), false, Signal::new(system, main_role("exit"), &siding_exit));
@@ -711,3 +724,34 @@ pub const ENTRY_INSIDE: f64 = 12.0;
 /// Width of a terminus' level ground, and so the distance between two side by side: a multiple of
 /// the lattice lines are routed on, with room beside the stabling tracks.
 pub const TERMINUS_WIDTH: f64 = 64.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_longer_sway_is_taken_faster() {
+        // The high-speed line's crossover: about 420 blocks of radius.
+        assert_eq!(sway_speed(LINE_CROSSOVER, TRACK_SPACING), 50);
+        // A side track's switch, tight: the lowest Zs 3.
+        assert_eq!(sway_speed(SWITCH, TRACK_SPACING), 20);
+        assert_eq!(sway_speed(SWITCH, OUTER - HALF), 20);
+        // A crossover of 1:18.5 switches, 1200 m of radius, at 90 km/h and more: the highest digit.
+        assert_eq!(sway_speed(240.0, TRACK_SPACING), 90);
+    }
+
+    #[test]
+    fn the_entry_signals_of_a_station_show_a_zs_3_for_the_side_track_alone() {
+        let (mut net, mut works) = (Net::default(), Works::default());
+        overtaking(&mut net, &mut works, V2::new(0.0, 0.0), V2::new(1.0, 0.0), 64, OVERTAKING_HALF + 16.0);
+        let entries: Vec<_> = net
+            .features
+            .iter()
+            .filter(|f| f.tags.iter().any(|(k, v)| *k == "railway:signal:combined:function" && v == "entry"))
+            .collect();
+        assert_eq!(entries.len(), 2);
+        for f in entries {
+            assert!(f.tags.iter().any(|(k, v)| *k == "cmr:zs3" && v == "diverging"));
+        }
+    }
+}

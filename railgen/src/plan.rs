@@ -1809,7 +1809,7 @@ mod tests {
         let wrong_road: Vec<_> = net.features.iter().filter(|f| has(&f.tags, "railway:signal:wrong_road")).collect();
         assert_eq!(wrong_road.len(), 2);
         for f in wrong_road {
-            assert_eq!(value(f, "railway:signal:speed_limit:speed").as_deref(), Some("80"));
+            assert_eq!(value(f, "railway:signal:speed_limit:speed").as_deref(), Some("50"));
             assert_eq!(value(f, "cmr:zs3").as_deref(), Some("diverging"));
         }
     }
