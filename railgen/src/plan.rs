@@ -1374,11 +1374,14 @@ const CROSSING_CLEAR: f64 = 10.0;
 /// How far from a crossing, across the lower line, the upper line keeps that height: the lower line's bed and its
 /// masts beside it.
 const CROSSING_WIDTH: f64 = works::BED + 4.0;
+/// How many points along one line two of its points must lie to be a crossing of the line with itself: no curve
+/// a line may take brings it back across itself sooner.
+const SELF_APART: usize = 200;
 
 /// Makes every crossing of two lines one over the other with `CROSSING_CLEAR` between their rails: the line that
 /// moves least is raised or lowered there, as steeply as it may, and bridges the other. Lines meeting at a station
 /// run side by side, not across, and are left alone; a crossing too close to a station to move either line there is
-/// noted.
+/// noted. A line that loops back across itself crosses like two.
 fn separate(all: &mut [(&[V2], &mut Profile, f64)], notes: &mut Vec<String>) {
     // Every point by its cell of 4 blocks, to find the points of other lines near one.
     let key = |p: V2| ((p.x / 4.0).floor() as i32, (p.z / 4.0).floor() as i32);
@@ -1397,7 +1400,9 @@ fn separate(all: &mut [(&[V2], &mut Profile, f64)], notes: &mut Vec<String>) {
             for dx in -1..=1 {
                 for dz in -1..=1 {
                     for &(b, j) in grid.get(&(cx + dx, cz + dz)).into_iter().flatten() {
-                        if b <= a || all[b].0[j].sub(p).len() > 1.0 {
+                        // Each pair once; a line that loops back across itself (out of a station the wrong way,
+                        // around and past it) with itself, far enough along not to be its own next point.
+                        if b < a || (b == a && j < i + SELF_APART) || all[b].0[j].sub(p).len() > 1.0 {
                             continue;
                         }
                         let sine = heading(pts, i).cross(heading(all[b].0, j)).abs();
@@ -1644,6 +1649,38 @@ mod tests {
         for p in [&pa, &pb] {
             assert!(p.steepest() <= 0.03 + 1e-9, "{}", p.steepest());
         }
+    }
+
+    #[test]
+    fn a_line_looping_across_itself_is_parted() {
+        // A loop like an alpha: out east, around and back across its own start at right angles, a block a point.
+        let curve = |t: f64| V2::new(300.0 * (t * t - 1.0), 300.0 * (t * t * t - t));
+        let mut a: Vec<V2> = vec![curve(-1.6)];
+        let mut t = -1.6;
+        while t < 1.6 {
+            t += 1e-5;
+            if curve(t).sub(*a.last().unwrap()).len() >= 1.0 {
+                a.push(curve(t));
+            }
+        }
+        // Both passes through the origin, where it crosses: one in either half of the loop.
+        let half = a.len() / 2;
+        let nearest = |r: std::ops::Range<usize>| r.min_by(|&i, &j| a[i].len().total_cmp(&a[j].len())).unwrap();
+        let (i, j) = (nearest(0..half), nearest(half..a.len()));
+        assert!(j > i + SELF_APART);
+        // Level on level ground, so both passes meet at one height.
+        let n = a.len();
+        let mut pa = Profile { y: vec![80.0; n], kind: vec![Kind::Open; n], ground: vec![80.0; n], wet: vec![false; n] };
+        let mut notes = Vec::new();
+        {
+            let mut all: Vec<(&[V2], &mut Profile, f64)> = vec![(&a[..], &mut pa, 0.03)];
+            separate(&mut all, &mut notes);
+        }
+        assert!(notes.is_empty(), "{notes:?}");
+        let apart = (pa.y[i] - pa.y[j]).abs();
+        assert!(apart >= CROSSING_CLEAR - 1e-6, "{apart}");
+        assert_eq!(pa.kind[if pa.y[i] > pa.y[j] { i } else { j }], Kind::Bridge);
+        assert!(pa.steepest() <= 0.03 + 1e-9, "{}", pa.steepest());
     }
 
     #[test]
