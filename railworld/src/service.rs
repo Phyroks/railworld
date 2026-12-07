@@ -116,7 +116,7 @@ fn answer(mut request: Request, env: &Env, queue: &Queue, token: Option<&str>) {
             Reply::File(path, kind) => match std::fs::File::open(&path) {
                 Ok(file) => {
                     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    let disposition = Header::from_bytes("Content-Disposition", format!("attachment; filename=\"{name}\"")).unwrap();
+                    let disposition = Header::from_bytes("Content-Disposition", disposition(&name)).unwrap();
                     // The length once more in a header of our own: a proxy that passes the file on in pieces drops
                     // Content-Length, and the app could show neither a share of it nor the time left.
                     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -179,6 +179,17 @@ fn with_headers<R: std::io::Read>(response: Response<R>, kind: &str) -> Response
         .with_header(Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap())
         .with_header(Header::from_bytes("Access-Control-Allow-Headers", "Authorization, Content-Type").unwrap())
         .with_header(Header::from_bytes("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS").unwrap())
+}
+
+/// The Content-Disposition of a file to download. A header carries ASCII only, and a world's name may not (Württemberg):
+/// the plain filename has the rest replaced, and filename* holds the whole name for those that read it (RFC 6266).
+fn disposition(name: &str) -> String {
+    let plain: String = name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect();
+    format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{encoded}")
 }
 
 fn error(code: u16, message: impl Into<String>) -> Reply {
@@ -459,5 +470,16 @@ fn handle(request: &Request, bytes: &[u8], env: &Env, queue: &Queue, token: Opti
             }
         }
         _ => error(404, "no such resource"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn disposition_is_ascii_and_keeps_the_name() {
+        let header = super::disposition("Mecklenburg Württemberg.zip");
+        assert!(header.is_ascii());
+        assert_eq!(header, "attachment; filename=\"Mecklenburg W_rttemberg.zip\"; filename*=UTF-8''Mecklenburg%20W%C3%BCrttemberg.zip");
+        assert!(tiny_http::Header::from_bytes("Content-Disposition", header).is_ok());
     }
 }
