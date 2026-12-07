@@ -513,7 +513,13 @@ impl Job {
                 self.begin(step);
             }
             srv.command(command)?;
-            let done = self.wait(&mut srv, marker, hours)?;
+            let mut done = self.wait(&mut srv, marker, hours)?;
+            if step == "signals" {
+                // Create lets no train past a signal from its back: each signal that stands for one way gets one for
+                // the other on the same boundary, so trains (and their schedules) can use every track both ways.
+                srv.command("cor import twoway")?;
+                done = format!("{done}; {}", self.wait(&mut srv, "for the other way set", 2)?);
+            }
             self.end(done);
             if step == "tracks" {
                 // Create joins the laid track into its graph over the next ticks; signals need it there.
