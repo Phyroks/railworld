@@ -61,6 +61,12 @@ const HEAD_CLEAR: f64 = 6.0;
 const SWITCH: f64 = 48.0;
 /// Length of a crossover between the two line tracks.
 const CROSSOVER: f64 = 36.0;
+/// Length of a crossover between the tracks of the high-speed line: a radius of about 420 blocks, as a crossover of
+/// 1:12 switches (EW 60-500), which trains in life take at 80 km/h. Longer ones, of 1:18.5 at 100 km/h, left two in
+/// three crossover stations without a straight long enough.
+const LINE_CROSSOVER: f64 = 100.0;
+/// What a train may run over a crossover of [`LINE_CROSSOVER`], in km/h.
+const CROSSOVER_SPEED: u32 = 80;
 /// How far beside its outermost track a station's ground is level.
 const APRON: f64 = 5.0;
 /// How far around a station its ground is sloped to meet the terrain.
@@ -232,14 +238,14 @@ fn rail(extra: &[(&'static str, &str)]) -> Tags {
 /// overtaking track branches off each to the right, and a platform lies between each pair.
 /// Returns the ports toward `-a` and toward `+a`.
 pub fn through(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, system: System) -> (Port, Port) {
-    let layout = Passing { half: platform() / 2.0, outer: OUTER, port: through_port(), platforms: Platforms::Between, system, ahead: false };
+    let layout = Passing { half: platform() / 2.0, outer: OUTER, port: through_port(), platforms: Platforms::Between, system, ahead: false, crossover: CROSSOVER };
     passing(net, w, at, a, h, name, &layout)
 }
 
 /// From the middle of a station on the high-speed line to the far end of its switches: its platforms' half, the
 /// switches, and room for the entry signals.
 pub fn fast_station_half() -> f64 {
-    lengths().fast_platform / 2.0 + 4.0 + SWITCH + ENTRY_INSIDE + 36.0
+    lengths().fast_platform / 2.0 + 4.0 + SWITCH + ENTRY_INSIDE + LINE_CROSSOVER
 }
 
 /// A station on a high-speed line (as Montabaur or Limburg Süd) at lattice point `at`, the line running along `a`:
@@ -248,7 +254,7 @@ pub fn fast_station_half() -> f64 {
 /// next, as on the rest of the line. Its ports lie `port` from the middle.
 pub fn fast_station(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, port: f64) -> (Port, Port) {
     let half = lengths().fast_platform / 2.0;
-    let layout = Passing { half, outer: HALF + TRACK_SPACING, port, platforms: Platforms::Outside, system: System::Ks, ahead: true };
+    let layout = Passing { half, outer: HALF + TRACK_SPACING, port, platforms: Platforms::Outside, system: System::Ks, ahead: true, crossover: LINE_CROSSOVER };
     passing(net, w, at, a, h, name, &layout)
 }
 
@@ -257,18 +263,18 @@ pub fn fast_station(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &
 /// the map.
 const LOOP: f64 = 160.0;
 /// From an overtaking station's middle to the far end of its switches.
-pub const OVERTAKING_HALF: f64 = LOOP / 2.0 + 4.0 + SWITCH + ENTRY_INSIDE + 36.0;
+pub const OVERTAKING_HALF: f64 = LOOP / 2.0 + 4.0 + SWITCH + ENTRY_INSIDE + LINE_CROSSOVER;
 
 /// An overtaking station on a high-speed line (Überholbahnhof) at lattice point `at`, the line
 /// running along `a`: beside each of its tracks a loop where a slow train waits for a fast one, no
 /// platforms, Ks signals each announcing the next. Its ports lie `port` from the middle.
 pub fn overtaking(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, port: f64) -> (Port, Port) {
-    let layout = Passing { half: LOOP / 2.0, outer: HALF + TRACK_SPACING, port, platforms: Platforms::None, system: System::Ks, ahead: true };
+    let layout = Passing { half: LOOP / 2.0, outer: HALF + TRACK_SPACING, port, platforms: Platforms::None, system: System::Ks, ahead: true, crossover: LINE_CROSSOVER };
     passing(net, w, at, a, h, "", &layout)
 }
 
 /// From a crossover station's middle to the far end of its crossovers.
-pub const CROSSOVER_HALF: f64 = 8.0 + CROSSOVER + 16.0 + ENTRY_INSIDE;
+pub const CROSSOVER_HALF: f64 = 8.0 + LINE_CROSSOVER + 16.0 + ENTRY_INSIDE;
 
 /// A crossover station on a high-speed line (Überleitstelle) at lattice point `at`, the line
 /// running along `a`: two crossovers, one each way, so that a train can change to the other track
@@ -287,8 +293,8 @@ pub fn crossover(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, port: f64)
     // toward +a on the other track comes back (and one toward -a leaves its own). Each drawn the way the first of
     // them takes it.
     for (from_track, to_track, (u0, u1), (v0, v1)) in [
-        (fwd, bwd, (-8.0 - CROSSOVER, -8.0), (HALF, -HALF)),
-        (bwd, fwd, (8.0, 8.0 + CROSSOVER), (-HALF, HALF)),
+        (fwd, bwd, (-8.0 - LINE_CROSSOVER, -8.0), (HALF, -HALF)),
+        (bwd, fwd, (8.0, 8.0 + LINE_CROSSOVER), (-HALF, HALF)),
     ] {
         let (a_id, b_id) = (net.id(), net.id());
         net.node(from_track, a_id, f.at(u0, v0));
@@ -299,8 +305,13 @@ pub fn crossover(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, port: f64)
         }
         net.chain(rail(&[("service", "crossover")]), pieces, a_id, b_id);
     }
-    // Their routes may lead onto the other track: Zs 6.
-    let entry = |name| Signal { wrong_road: true, ..Signal::new(System::Ks, Role::Combined("entry"), name) };
+    // Their routes may lead onto the other track: Zs 6, and a Zs 3 lit only for that route, at the speed of the crossover.
+    let entry = |name| Signal {
+        wrong_road: true,
+        speed: Some(CROSSOVER_SPEED),
+        diverging: true,
+        ..Signal::new(System::Ks, Role::Combined("entry"), name)
+    };
     net.signal(fwd, f.at(-CROSSOVER_HALF + 4.0, HALF), false, entry("A"));
     net.signal(bwd, f.at(CROSSOVER_HALF - 4.0, -HALF), false, entry("F"));
     let wide = (-HALF - APRON, HALF + APRON);
@@ -323,6 +334,8 @@ struct Passing {
     system: System,
     /// Whether its signals announce the next ones.
     ahead: bool,
+    /// Length of the crossovers at its ways out.
+    crossover: f64,
 }
 
 /// Where a passing station's platforms lie.
@@ -336,7 +349,7 @@ enum Platforms {
 }
 
 fn passing(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, layout: &Passing) -> (Port, Port) {
-    let &Passing { half, outer, port, platforms, system, ahead } = layout;
+    let &Passing { half, outer, port, platforms, system, ahead, crossover } = layout;
     let f = Frame::new(at, a, h);
     let (throat, end) = (half + 4.0, half + 4.0 + SWITCH);
     let main_role = |function| if ahead { Role::Combined(function) } else { Role::Main(function) };
@@ -397,7 +410,7 @@ fn passing(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, layo
         let u = |x: f64| side * x;
         let (from_track, to_track) = if side > 0.0 { (mains[0], mains[1]) } else { (mains[1], mains[0]) };
         let (a_id, b_id) = (net.id(), net.id());
-        let (u0, u1) = (u(end + 8.0), u(end + 8.0 + CROSSOVER));
+        let (u0, u1) = (u(end + 8.0), u(end + 8.0 + crossover));
         net.node(from_track, a_id, f.at(u0, side * HALF));
         net.node(to_track, b_id, f.at(u1, -side * HALF));
         let pieces = f.sway(u0, side * HALF, u1, -side * HALF);

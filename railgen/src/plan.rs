@@ -281,10 +281,11 @@ fn tracks(net: &mut Net, pts: &[V2], prof: &Profile, from: &Port, to: &Port, lin
         let entry = n as f64 + station::ENTRY_INSIDE;
         let mains: Vec<f64> =
             (1..).map(|k| k as f64 * class.block).take_while(|&d| d < n as f64 - class.block / 2.0).collect();
-        let at = |d: f64| {
-            let i = (d as usize).min(n - 1);
-            point(if forward { i } else { n - 1 - i })
+        let index = |d: f64| {
+            let i = (d.max(0.0) as usize).min(n - 1);
+            if forward { i } else { n - 1 - i }
         };
+        let at = |d: f64| point(index(d));
         // Numbered as block signals are: odd one way, even the other.
         let number = |k: usize| format!("{}", 2 * k + if forward { 1 } else { 2 });
         let mut before = 0.0;
@@ -294,7 +295,9 @@ fn tracks(net: &mut Net, pts: &[V2], prof: &Profile, from: &Port, to: &Port, lin
                 // A signal announces the next one when that stands within braking distance.
                 let next = mains.get(k + 1).copied().unwrap_or(entry);
                 let role = if next - d <= class.braking + 1.0 { Role::Combined("block") } else { Role::Main("block") };
-                net.signal(track, at(d), false, Signal::new(class.system, role, &number(k)));
+                // Closer to it than the braking distance, as the short blocks of a line under ETCS: a white light says so.
+                let shortened = matches!(role, Role::Combined(_)) && next - d < 0.95 * class.braking;
+                net.signal(track, at(d), false, Signal { shortened, ..Signal::new(class.system, role, &number(k)) });
             }
             // Otherwise a distant signal of its own does, a braking distance before.
             if d - before > class.braking + 1.0 && d - class.braking > 16.0 {
@@ -306,6 +309,14 @@ fn tracks(net: &mut Net, pts: &[V2], prof: &Profile, from: &Port, to: &Port, lin
                         net.board(track, at(d - class.braking - back), false, "railway:signal:distant", sign, None);
                     }
                 }
+            }
+            // Where the main signal cannot be seen from half a braking distance, round a tight bend or out of a tunnel,
+            // a distant signal repeater shows the driver again what is coming, that far before it. Not in the short
+            // blocks of the high-speed line: the signal before stands close enough to be read again.
+            let repeat = d - class.braking / 2.0;
+            if d - before >= REPEAT_FROM * class.braking && !in_sight(&at, &|d: f64| prof.kind[index(d)] == Kind::Tunnel, d, class.braking / 2.0) {
+                let name = if block { format!("V{}", number(k)) } else { "Va".to_string() };
+                net.signal(track, at(repeat), false, Signal::new(class.system, Role::Repeater, &name));
             }
             before = d;
         }
@@ -319,6 +330,14 @@ fn tracks(net: &mut Net, pts: &[V2], prof: &Profile, from: &Port, to: &Port, lin
                 net.balise(track, at(d - BALISE_BEFORE), false, false);
             }
             net.balise(track, at(n as f64 - BALISE_BEFORE), false, ends_ahead);
+            // ETCS level 2 over it: radio block centres beside the one track, so close that their areas overlap across
+            // the stations between the legs. Under them the signals go dark for trains in full supervision.
+            if forward {
+                let count = (n as f64 / RBC_SPACING).ceil().max(1.0);
+                for k in 0..count as usize {
+                    net.rbc(track, at((k as f64 + 0.5) * n as f64 / count));
+                }
+            }
         }
         boards(net, track, n, line_ref, class, forward, &at);
     }
@@ -328,6 +347,37 @@ fn tracks(net: &mut Net, pts: &[V2], prof: &Profile, from: &Port, to: &Port, lin
 const BALISE_BEFORE: f64 = 6.0;
 /// Blocks out of the station behind of the first balise group of a high-speed leg.
 const BALISE_OUT: f64 = 12.0;
+/// Most blocks along a high-speed leg between its radio block centres. Each serves 1024 blocks around it in CMR: half
+/// this, and half a station on the high-speed line beyond the leg's end, stay inside that.
+const RBC_SPACING: f64 = 1200.0;
+
+/// Share of the braking distance a block must have at least for a distant signal repeater in it.
+const REPEAT_FROM: f64 = 0.75;
+
+/// How far beside the track ahead a driver's view of a signal may pass: over the bed and its slopes; further out,
+/// a cutting's side or the trees hide it.
+const SIGHT_CLEAR: f64 = 6.0;
+
+/// Whether a signal at `d` along a track (`at` its point by distance) is in sight from `far` before it: the line of
+/// sight passes no further than `SIGHT_CLEAR` from the track between, and that does not run through a tunnel.
+fn in_sight(at: &dyn Fn(f64) -> [f64; 3], tunnel: &dyn Fn(f64) -> bool, d: f64, far: f64) -> bool {
+    let flat = |p: [f64; 3]| V2::new(p[0], p[2]);
+    let (from, signal) = (flat(at(d - far)), flat(at(d)));
+    let along = signal.sub(from);
+    if along.len() < 1.0 {
+        return true;
+    }
+    let dir = along.norm();
+    let mut y = 4.0;
+    while y < far {
+        let q = flat(at(d - y)).sub(from);
+        if q.cross(dir).abs() > SIGHT_CLEAR || tunnel(d - y) {
+            return false;
+        }
+        y += 4.0;
+    }
+    true
+}
 
 /// The beacons before a distant signal standing on its own (Ne 3), blocks before it.
 const NE3: [(&str, f64); 3] = [("ne3_1", 25.0), ("ne3_2", 44.0), ("ne3_3", 62.0)];
@@ -467,7 +517,7 @@ const LOCAL_KS: Class = Class { system: System::Ks, ..LOCAL };
 const BRANCH: Class = Class { radius: 160.0, ..LOCAL };
 /// The high-speed line between the two termini: wide curves, gentle gradients, and it would
 /// rather bridge and tunnel than turn. Ks signals, each announcing the next.
-const FAST: Class = Class { radius: 800.0, grade: 0.02, window: 128, structure_cost: 1.5, water_cost: 1.0, turn_cost: 4.0, barriers: true, system: System::Ks, etcs: true, block: 256.0, braking: 256.0 };
+const FAST: Class = Class { radius: 800.0, grade: 0.02, window: 128, structure_cost: 1.5, water_cost: 1.0, turn_cost: 4.0, barriers: true, system: System::Ks, etcs: true, block: 128.0, braking: 256.0 };
 /// How far from a station a high-speed line is walled against its noise.
 const EARSHOT: f64 = 700.0;
 /// How far one line keeps from another, in lattice cells.
@@ -1652,6 +1702,22 @@ mod tests {
     }
 
     #[test]
+    fn signals_round_tight_bends_and_out_of_tunnels_are_out_of_sight() {
+        let no_tunnel = |_: f64| false;
+        // Straight on: in sight.
+        let straight = |d: f64| [d, 70.0, 0.0];
+        assert!(in_sight(&straight, &no_tunnel, 400.0, 128.0));
+        // Along a bend of radius 800, as the high-speed line's widest: still in sight.
+        let wide = |d: f64| [800.0 * (d / 800.0).sin(), 70.0, 800.0 * (1.0 - (d / 800.0).cos())];
+        assert!(in_sight(&wide, &no_tunnel, 400.0, 128.0));
+        // Round a bend of radius 150: hidden.
+        let tight = |d: f64| [150.0 * (d / 150.0).sin(), 70.0, 150.0 * (1.0 - (d / 150.0).cos())];
+        assert!(!in_sight(&tight, &no_tunnel, 400.0, 128.0));
+        // Straight, but just out of a tunnel: hidden.
+        assert!(!in_sight(&straight, &|d: f64| d < 350.0, 400.0, 128.0));
+    }
+
+    #[test]
     fn a_line_looping_across_itself_is_parted() {
         // A loop like an alpha: out east, around and back across its own start at right angles, a block a point.
         let curve = |t: f64| V2::new(300.0 * (t * t - 1.0), 300.0 * (t * t * t - t));
@@ -1704,11 +1770,27 @@ mod tests {
     }
 
     #[test]
+    fn radio_block_centres_cover_the_whole_high_speed_line() {
+        let (net, _, _) = demo();
+        let rbcs: Vec<V2> = net.features.iter().filter(|f| f.tags.iter().any(|(k, v)| *k == "cmr:etcs" && v == "rbc")).map(|f| V2::new(f.pos[0], f.pos[2])).collect();
+        assert!(!rbcs.is_empty());
+        // Every point of the high-speed line's tracks within the 1024 blocks a CMR radio block centre serves.
+        for t in net.tracks.iter().filter(|t| t.tags.iter().any(|(k, v)| *k == "ref" && v == "5000")) {
+            for p in &t.pts {
+                let nearest = rbcs.iter().map(|r| r.sub(V2::new(p[0], p[2])).len()).fold(f64::MAX, f64::min);
+                assert!(nearest <= 1024.0, "no radio block centre near {} {}: {nearest:.0}", p[0], p[2]);
+            }
+        }
+    }
+
+    #[test]
     fn each_line_is_signalled_in_its_system() {
         let (net, _, _) = demo();
         let count = |key: &str, value: &str| net.features.iter().filter(|f| f.tags.iter().any(|(k, v)| *k == key && v == value)).count();
         // The high-speed line and the termini in Ks, each signal announcing the next.
         assert!(count("railway:signal:combined", "DE-ESO:ks") > 0);
+        // The high-speed line's short blocks: its signals stand closer than a braking distance, with the white light.
+        assert!(count("railway:signal:combined:shortened", "yes") > 0);
         // The local line in H/V, with distant signals of their own.
         assert!(count("railway:signal:main", "DE-ESO:hp") > 0);
         let alone = net.features.iter().filter(|f| has(&f.tags, "railway:signal:distant") && !has(&f.tags, "railway:signal:main")).count();
@@ -1717,6 +1799,19 @@ mod tests {
         assert_eq!(count("railway:signal:minor", "DE-ESO:sh"), 12);
         // The four exit signals of each half hang from a signal bridge.
         assert_eq!(count("railway:signal:position", "bridge"), 24);
+    }
+
+    #[test]
+    fn routes_onto_the_other_track_show_a_zs_3_for_that_route_alone() {
+        let (mut net, mut works) = (Net::default(), Works::default());
+        crate::station::crossover(&mut net, &mut works, V2::new(0.0, 0.0), V2::new(1.0, 0.0), 64, 200.0);
+        let value = |f: &crate::net::Feature, key: &str| f.tags.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
+        let wrong_road: Vec<_> = net.features.iter().filter(|f| has(&f.tags, "railway:signal:wrong_road")).collect();
+        assert_eq!(wrong_road.len(), 2);
+        for f in wrong_road {
+            assert_eq!(value(f, "railway:signal:speed_limit:speed").as_deref(), Some("80"));
+            assert_eq!(value(f, "cmr:zs3").as_deref(), Some("diverging"));
+        }
     }
 
     #[test]

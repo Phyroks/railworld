@@ -58,6 +58,9 @@ pub enum Role<'a> {
     Combined(&'a str),
     /// A distant signal on its own, a braking distance before a main signal.
     Distant,
+    /// A distant signal repeater (Vorsignalwiederholer): between a distant signal and its main signal where that cannot
+    /// be seen from far enough, it shows again what the distant signal shows, with a white additional light.
+    Repeater,
     /// A dwarf shunting signal (Sperrsignal), where stabling tracks join running lines.
     Shunting,
 }
@@ -69,15 +72,20 @@ pub struct Signal<'a> {
     pub name: &'a str,
     /// A speed indicator (Zs 3) on its mast, in km/h.
     pub speed: Option<u32>,
+    /// The speed holds only for routes over a switch's diverging branch, as onto the other track at a crossover: lit
+    /// and enforced only for those (not an OSM tag: cmr:zs3=diverging).
+    pub diverging: bool,
     /// On a signal bridge over the tracks instead of a mast beside its track.
     pub bridge: bool,
     /// Leads onto the other track of a double line, with a Zs 6 on its mast.
     pub wrong_road: bool,
+    /// Stands closer to the main signal it announces than the braking distance: a white light above its screen.
+    pub shortened: bool,
 }
 
 impl<'a> Signal<'a> {
     pub fn new(system: System, role: Role<'a>, name: &'a str) -> Self {
-        Self { system, role, name, speed: None, bridge: false, wrong_road: false }
+        Self { system, role, name, speed: None, diverging: false, bridge: false, wrong_road: false, shortened: false }
     }
 }
 
@@ -281,6 +289,10 @@ impl Net {
                 distant(&mut t);
             }
             Role::Distant => distant(&mut t),
+            Role::Repeater => {
+                distant(&mut t);
+                t.push(("railway:signal:distant:repeated", "yes".to_string()));
+            }
             Role::Shunting => t.extend(tags(&[
                 ("railway:signal:minor", "DE-ESO:sh"),
                 ("railway:signal:minor:form", "light"),
@@ -295,6 +307,9 @@ impl Net {
                 ("railway:signal:speed_limit:form", "light"),
                 ("railway:signal:speed_limit:speed", &speed.to_string()),
             ]));
+            if signal.diverging {
+                t.push(("cmr:zs3", "diverging".to_string()));
+            }
         }
         // No substitute signals (Zs 1, Zs 7, Zs 8): their boxes under the head only clutter the
         // mast. A route onto the other track shows its Zs 6.
@@ -302,6 +317,10 @@ impl Net {
             Role::Main(f) | Role::Combined(f) => f,
             _ => "",
         };
+        if signal.shortened {
+            let key = if matches!(signal.role, Role::Combined(_)) && ks { "railway:signal:combined:shortened" } else { "railway:signal:distant:shortened" };
+            t.push((key, "yes".to_string()));
+        }
         if signal.wrong_road {
             t.push(("railway:signal:wrong_road", "DE-ESO:zs6".to_string()));
         }
@@ -325,6 +344,14 @@ impl Net {
             ("railway:signal:position", "right"),
             ("cmr:etcs", if end { "level_0" } else { "signal" }),
         ]);
+        let id = self.id();
+        let way = self.tracks[track].id;
+        self.features.push(Feature { id, pos, tags: t, way });
+    }
+
+    /// A radio block centre (RBC) beside the track at `pos`: ETCS level 2 in its area.
+    pub fn rbc(&mut self, track: usize, pos: [f64; 3]) {
+        let t = tags(&[("railway", "rbc"), ("railway:signal:direction", "forward"), ("railway:signal:position", "right"), ("cmr:etcs", "rbc")]);
         let id = self.id();
         let way = self.tracks[track].id;
         self.features.push(Feature { id, pos, tags: t, way });
