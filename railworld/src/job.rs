@@ -519,6 +519,9 @@ impl Job {
                 // the other on the same boundary, so trains (and their schedules) can use every track both ways.
                 srv.command("cor import twoway")?;
                 done = format!("{done}; {}", self.wait(&mut srv, "for the other way set", 2)?);
+                // One CRN station tag per station, its platforms with their numbers.
+                srv.command("cmr crn tags")?;
+                done = format!("{done}; {}", self.wait(&mut srv, "CRN station tags:", 1)?);
             }
             self.end(done);
             if step == "tracks" {
