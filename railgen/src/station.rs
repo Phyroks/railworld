@@ -59,6 +59,10 @@ fn longer(extra: f64) -> f64 {
 const HEAD_CLEAR: f64 = 6.0;
 /// Length over which a track moves sideways to the next one.
 const SWITCH: f64 = 48.0;
+/// Length over which the loop of an overtaking station leaves the high-speed line: a radius of about 420 blocks, as
+/// the crossovers, taken at 50 km/h; longer ones left the line no room for its overtaking station. A station on the
+/// line keeps short ones: all trains stop that take them, and longer ones left its long platforms no room.
+const LINE_SWITCH: f64 = 100.0;
 /// Length of a crossover between the two line tracks.
 const CROSSOVER: f64 = 36.0;
 /// Length of a crossover between the tracks of the high-speed line: a radius of about 420 blocks, near a crossover
@@ -245,7 +249,7 @@ fn rail(extra: &[(&'static str, &str)]) -> Tags {
 /// overtaking track branches off each to the right, and a platform lies between each pair.
 /// Returns the ports toward `-a` and toward `+a`.
 pub fn through(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, system: System) -> (Port, Port) {
-    let layout = Passing { half: platform() / 2.0, outer: OUTER, port: through_port(), platforms: Platforms::Between, system, ahead: false, crossover: CROSSOVER };
+    let layout = Passing { half: platform() / 2.0, outer: OUTER, port: through_port(), platforms: Platforms::Between, system, ahead: false, crossover: CROSSOVER, switch: SWITCH };
     passing(net, w, at, a, h, name, &layout)
 }
 
@@ -261,7 +265,7 @@ pub fn fast_station_half() -> f64 {
 /// next, as on the rest of the line. Its ports lie `port` from the middle.
 pub fn fast_station(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, port: f64) -> (Port, Port) {
     let half = lengths().fast_platform / 2.0;
-    let layout = Passing { half, outer: HALF + TRACK_SPACING, port, platforms: Platforms::Outside, system: System::Ks, ahead: true, crossover: LINE_CROSSOVER };
+    let layout = Passing { half, outer: HALF + TRACK_SPACING, port, platforms: Platforms::Outside, system: System::Ks, ahead: true, crossover: LINE_CROSSOVER, switch: SWITCH };
     passing(net, w, at, a, h, name, &layout)
 }
 
@@ -270,13 +274,13 @@ pub fn fast_station(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &
 /// the map.
 const LOOP: f64 = 160.0;
 /// From an overtaking station's middle to the far end of its switches.
-pub const OVERTAKING_HALF: f64 = LOOP / 2.0 + 4.0 + SWITCH + ENTRY_INSIDE + LINE_CROSSOVER;
+pub const OVERTAKING_HALF: f64 = LOOP / 2.0 + 4.0 + LINE_SWITCH + ENTRY_INSIDE + LINE_CROSSOVER;
 
 /// An overtaking station on a high-speed line (Überholbahnhof) at lattice point `at`, the line
 /// running along `a`: beside each of its tracks a loop where a slow train waits for a fast one, no
 /// platforms, Ks signals each announcing the next. Its ports lie `port` from the middle.
 pub fn overtaking(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, port: f64) -> (Port, Port) {
-    let layout = Passing { half: LOOP / 2.0, outer: HALF + TRACK_SPACING, port, platforms: Platforms::None, system: System::Ks, ahead: true, crossover: LINE_CROSSOVER };
+    let layout = Passing { half: LOOP / 2.0, outer: HALF + TRACK_SPACING, port, platforms: Platforms::None, system: System::Ks, ahead: true, crossover: LINE_CROSSOVER, switch: LINE_SWITCH };
     passing(net, w, at, a, h, "", &layout)
 }
 
@@ -343,6 +347,8 @@ struct Passing {
     ahead: bool,
     /// Length of the crossovers at its ways out.
     crossover: f64,
+    /// Length over which its side tracks leave the line tracks.
+    switch: f64,
 }
 
 /// Where a passing station's platforms lie.
@@ -356,9 +362,9 @@ enum Platforms {
 }
 
 fn passing(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, layout: &Passing) -> (Port, Port) {
-    let &Passing { half, outer, port, platforms, system, ahead, crossover } = layout;
+    let &Passing { half, outer, port, platforms, system, ahead, crossover, switch } = layout;
     let f = Frame::new(at, a, h);
-    let (throat, end) = (half + 4.0, half + 4.0 + SWITCH);
+    let (throat, end) = (half + 4.0, half + 4.0 + switch);
     let main_role = |function| if ahead { Role::Combined(function) } else { Role::Main(function) };
     let ids: Vec<u64> = (0..8).map(|_| net.id()).collect();
     let back = Port { out_id: ids[0], in_id: ids[1] };
@@ -398,14 +404,23 @@ fn passing(net: &mut Net, w: &mut Works, at: V2, a: V2, h: i32, name: &str, layo
         let (entry, exit) = if side > 0.0 { ("A", "N") } else { ("F", "P") };
         // A Zs 3 lit only for the route into the side track, at the speed of its switch.
         let entry_signal = Signal {
-            speed: Some(sway_speed(SWITCH, outer - HALF)),
+            speed: Some(sway_speed(switch, outer - HALF)),
             diverging: true,
             ..Signal::new(system, main_role("entry"), entry)
         };
         net.signal(main, f.at(u(-port + ENTRY_INSIDE), side * HALF), false, entry_signal);
         let (main_exit, siding_exit) = (format!("{exit}{}", refs[0]), format!("{exit}{}", refs[1]));
-        net.signal(main, f.at(u(half + 2.0), side * HALF), false, Signal::new(system, main_role("exit"), &main_exit));
-        net.signal(siding, f.at(u(half + 2.0), side * outer), false, Signal::new(system, main_role("exit"), &siding_exit));
+        // Out of the line track a route may take the crossover onto the other track: Zs 6, and a Zs 3 lit only for it.
+        let main_exit_signal = Signal {
+            wrong_road: true,
+            speed: Some(sway_speed(crossover, TRACK_SPACING)),
+            diverging: true,
+            ..Signal::new(system, main_role("exit"), &main_exit)
+        };
+        net.signal(main, f.at(u(half + 2.0), side * HALF), false, main_exit_signal);
+        // Out of the side track every route runs over its switch: a Zs 3 always lit.
+        let siding_exit_signal = Signal { speed: Some(sway_speed(switch, outer - HALF)), ..Signal::new(system, main_role("exit"), &siding_exit) };
+        net.signal(siding, f.at(u(half + 2.0), side * outer), false, siding_exit_signal);
         // Where the head of the train stops (Ne 5): near the platform's far end, so the train stands along it.
         if platforms == Platforms::Between {
             // The platform lies beyond the line track, toward the side track.
@@ -734,7 +749,9 @@ mod tests {
         // The high-speed line's crossover: about 420 blocks of radius.
         assert_eq!(sway_speed(LINE_CROSSOVER, TRACK_SPACING), 50);
         // A side track's switch, tight: the lowest Zs 3.
-        assert_eq!(sway_speed(SWITCH, TRACK_SPACING), 20);
+        // The loop of an overtaking station leaving the high-speed line.
+        assert_eq!(sway_speed(LINE_SWITCH, TRACK_SPACING), 50);
+        // A side track at a through station of a local line, tight: the lowest Zs 3.
         assert_eq!(sway_speed(SWITCH, OUTER - HALF), 20);
         // A crossover of 1:18.5 switches, 1200 m of radius, at 90 km/h and more: the highest digit.
         assert_eq!(sway_speed(240.0, TRACK_SPACING), 90);
@@ -753,5 +770,15 @@ mod tests {
         for f in entries {
             assert!(f.tags.iter().any(|(k, v)| *k == "cmr:zs3" && v == "diverging"));
         }
+        let exits: Vec<_> = net
+            .features
+            .iter()
+            .filter(|f| f.tags.iter().any(|(k, v)| *k == "railway:signal:combined:function" && v == "exit"))
+            .collect();
+        // One out of each line track, onto the other track as well, and one out of each side track, always slow.
+        assert_eq!(exits.len(), 4);
+        let has = |f: &&crate::net::Feature, key: &str| f.tags.iter().any(|(k, _)| *k == key);
+        assert_eq!(exits.iter().filter(|f| has(f, "railway:signal:wrong_road") && has(f, "cmr:zs3")).count(), 2);
+        assert_eq!(exits.iter().filter(|f| has(f, "railway:signal:speed_limit") && !has(f, "cmr:zs3")).count(), 2);
     }
 }
